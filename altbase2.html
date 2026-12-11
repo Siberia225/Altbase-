@@ -1,1 +1,769 @@
-html>
+<!DOCTYPE html>
+
+<html lang="sv">
+
+<head>
+
+<meta charset="utf-8">
+
+<meta name="viewport" content="width=device-width,initial-scale=1">
+
+<meta name="theme-color" content="#0b1018">
+
+<meta name="apple-mobile-web-app-capable" content="yes">
+
+<title>AltBase 2.1</title>
+
+<style>
+
+*{box-sizing:border-box}
+
+body{background:#0b1018;color:#edf2fa;font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif;margin:0;padding:18px}
+
+main{max-width:800px;margin:auto}
+
+h1{color:#55dfaa;font-size:34px;margin-bottom:4px}
+
+h3{margin-top:0}
+
+small,p{color:#93a1b5}
+
+.card{background:#151d29;border:1px solid #263244;border-radius:16px;padding:16px;margin:14px 0}
+
+button,select,input{background:#202c3c;color:white;border:1px solid #344256;border-radius:9px;padding:12px;font-size:16px;min-height:44px}
+
+select,input{width:100%;margin:8px 0}
+
+.active{background:#386b58}
+
+.green{color:#55dfaa}
+
+.red{color:#ff727d}
+
+.yellow{color:#f5d76e}
+
+.orange{color:#ffab65}
+
+#performance{font-size:38px;font-weight:bold}
+
+#periods{display:flex;flex-wrap:wrap;gap:6px}
+
+svg{width:100%;height:auto}
+
+.row{display:flex;justify-content:space-between;align-items:center;width:100%;margin:5px 0;text-align:left;gap:8px}
+
+#results button{margin:4px}
+
+.metric{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #263244}
+
+#risk{font-size:22px;font-weight:bold;padding:12px 0}
+
+#breadthbar{height:8px;background:#ff727d;border-radius:8px;overflow:hidden;margin:12px 0}
+
+#breadthfill{height:100%;background:#55dfaa;width:0}
+
+.values{text-align:right;font-size:14px}
+
+</style>
+
+</head>
+
+<body>
+
+<main>
+
+<h1>AltBase 2.1</h1>
+
+<small>MARKET INTELLIGENCE</small>
+
+<p id="status">Ansluter…</p>
+
+<section class="card">
+
+<h3>Market Pulse</h3>
+
+<small>Marknadens riktning · senaste timmen</small>
+
+<div id="risk">Analyserar…</div>
+
+<div class="metric"><span>Bitcoin</span><strong id="btcPulse">—</strong></div>
+
+<div class="metric"><span>Ethereum</span><strong id="ethPulse">—</strong></div>
+
+<div class="metric"><span>Altcoins, genomsnitt</span><strong id="altPulse">—</strong></div>
+
+<div class="metric"><span>Andel stigande altcoins</span><strong id="breadth">—</strong></div>
+
+<div id="breadthbar"><div id="breadthfill"></div></div>
+
+<p id="riskText">Inväntar marknadsdata.</p>
+
+<small id="coverage"></small>
+
+</section>
+
+<section class="card">
+
+<label for="coin">Kryptovaluta mot Bitcoin</label>
+
+<select id="coin"></select>
+
+<div id="performance">—</div>
+
+<p id="absolute">Faktisk prisutveckling: —</p>
+
+<p id="ratio">Kvot: —</p>
+
+<p id="index">Index: —</p>
+
+<p id="momentum">Momentum: —</p>
+
+<svg id="chart" viewBox="0 0 360 220" aria-label="Historisk relativ styrka"></svg>
+
+<p id="point"></p>
+
+<div id="periods"></div>
+
+</section>
+
+<section class="card">
+
+<h3>Rangordning mot BTC</h3>
+
+<small>Relativ styrka / faktisk prisutveckling</small>
+
+<div id="ranking"></div>
+
+</section>
+
+<section class="card">
+
+<h3>Lägg till kryptovaluta</h3>
+
+<input id="search" placeholder="Sök symbol, t.ex. AVAX">
+
+<button id="find">Sök</button>
+
+<div id="results"></div>
+
+</section>
+
+<small>Datakälla: Bybit Spot. Priser i USDT. Kurser kan avvika från Revolut X. Riskindikatorn är experimentell och baseras på prisutveckling och bevakningslistans marknadsbredd, inte faktiska kapitalflöden. Ingen automatisk handel.</small>
+
+</main>
+
+<script>
+
+const $=id=>document.getElementById(id);
+
+const API='https://api.bybit.com/v5/market/';
+
+let coins=['ETH','SOL','SUI','HYPE','LINK','VVV','NEAR','PEPE','BTC'];
+
+try{
+
+coins=[...new Set([...coins,...JSON.parse(localStorage.getItem('altbaseCoins')||'[]')])]
+
+}catch(e){}
+
+const periods={
+
+'5m':[5,1],
+
+'15m':[15,1],
+
+'1h':[60,1],
+
+'4h':[240,5],
+
+'24h':[1440,15],
+
+'7d':[10080,60],
+
+'30d':[43200,240]
+
+};
+
+let period='1h';
+
+let selected='ETH';
+
+let prices={};
+
+let history={};
+
+let pulseHistory={};
+
+let last=0;
+
+let loaded=0;
+
+let pulseLoaded=0;
+
+let busy=false;
+
+let generation=0;
+
+const pct=v=>Number.isFinite(v)?(v>=0?'+':'')+v.toFixed(2)+' %':'—';
+
+function color(v){
+
+return v>0?'green':v<0?'red':'';
+
+}
+
+function show(id,v){
+
+$(id).textContent=pct(v);
+
+$(id).className=color(v);
+
+}
+
+async function request(path){
+
+const r=await fetch(API+path,{cache:'no-store'});
+
+if(!r.ok)throw Error('HTTP '+r.status);
+
+const d=await r.json();
+
+if(d.retCode!==0)throw Error(d.retMsg);
+
+return d.result.list;
+
+}
+
+function select(){
+
+$('coin').replaceChildren(...coins.map(c=>new Option(c+' / BTC',c)));
+
+$('coin').value=selected;
+
+}
+
+async function candles(c,p){
+
+const [m,s]=periods[p];
+
+const a=await request('kline?category=spot&symbol='+encodeURIComponent(c+'USDT')+'&interval='+s+'&limit='+(Math.ceil(m/s)+3));
+
+return a.map(x=>[+x[0]+s*60000,+x[4]])
+
+.filter(x=>x[1]>0&&x[0]<=last)
+
+.sort((a,b)=>a[0]-b[0]);
+
+}
+
+function basePoint(a,p){
+
+if(!a||!a.length)return null;
+
+const cut=last-periods[p][0]*60000;
+
+const tolerance=periods[p][1]*60000*1.5;
+
+let b=null;
+
+for(const x of a){
+
+if(x[0]<=cut)b=x;
+
+}
+
+if(!b||cut-b[0]>tolerance)return null;
+
+return b;
+
+}
+
+function absolute(c,h=history,p=period){
+
+const b=basePoint(h[c],p);
+
+if(!b||!prices[c])return NaN;
+
+return 100*(prices[c]/b[1]-1);
+
+}
+
+function relative(c){
+
+if(!history[c]||!history.BTC||!prices[c]||!prices.BTC)return [];
+
+const b=new Map(history.BTC);
+
+let a=history[c].filter(x=>b.has(x[0])).map(x=>[x[0],x[1]/b.get(x[0])]);
+
+const start=basePoint(a,period);
+
+if(!start)return [];
+
+a=a.filter(x=>x[0]>=start[0]);
+
+const base=start[1];
+
+return [...a.map(x=>[x[0],100*x[1]/base]),[last,100*(prices[c]/prices.BTC)/base]];
+
+}
+
+function change(c){
+
+const a=relative(c);
+
+return a.length>1?a.at(-1)[1]-100:NaN;
+
+}
+
+function renderPulse(){
+
+const btc=absolute('BTC',pulseHistory,'1h');
+
+const eth=absolute('ETH',pulseHistory,'1h');
+
+const alts=coins.filter(c=>c!=='BTC');
+
+const values=alts.map(c=>absolute(c,pulseHistory,'1h')).filter(Number.isFinite);
+
+const avg=values.length?values.reduce((a,b)=>a+b,0)/values.length:NaN;
+
+const breadth=values.length?100*values.filter(v=>v>0).length/values.length:NaN;
+
+show('btcPulse',btc);
+
+show('ethPulse',eth);
+
+show('altPulse',avg);
+
+$('breadth').textContent=Number.isFinite(breadth)?breadth.toFixed(0)+' %':'—';
+
+$('breadthfill').style.width=(Number.isFinite(breadth)?breadth:0)+'%';
+
+$('coverage').textContent='Datatäckning: '+values.length+' av '+alts.length+' bevakade altcoins.';
+
+let label='Inväntar data';
+
+let cls='yellow';
+
+let description='För lite marknadsdata för en riskbedömning.';
+
+if(Number.isFinite(btc)&&values.length>=Math.max(3,Math.ceil(alts.length*.6))){
+
+if(btc<=-1&&breadth<=30&&avg<0){
+
+label='🔴 HÖG RISK';
+
+cls='red';
+
+description='Bitcoin faller och en stor majoritet av bevakade altcoins försvagas.';
+
+}else if(btc<-.5||(breadth<40&&avg<0)){
+
+label='🟠 FÖRSIKTIGHET';
+
+cls='orange';
+
+description='Marknaden visar svaghet. Relativ styrka behöver inte innebära faktisk uppgång.';
+
+}else if(btc>0&&avg>0&&breadth>=65){
+
+label='🟢 STARK MARKNAD';
+
+cls='green';
+
+description='Bitcoin stiger och en majoritet av bevakade altcoins följer med.';
+
+}else{
+
+label='🟡 NEUTRAL MARKNAD';
+
+cls='yellow';
+
+description='Blandade signaler. Ingen tydlig bred marknadsriktning.';
+
+}
+
+}
+
+$('risk').textContent=label;
+
+$('risk').className=cls;
+
+$('riskText').textContent=description;
+
+}
+
+function draw(a){
+
+const svg=$('chart');
+
+svg.replaceChildren();
+
+$('point').textContent='';
+
+if(a.length<2){
+
+$('point').textContent='Historik saknas eller laddas.';
+
+return;
+
+}
+
+const v=a.map(x=>x[1]);
+
+const lo=Math.min(99.9,...v);
+
+const hi=Math.max(100.1,...v);
+
+const x=t=>42+306*(t-a[0][0])/Math.max(1,a.at(-1)[0]-a[0][0]);
+
+const y=n=>190-170*(n-lo)/(hi-lo);
+
+function node(tag,attrs,t){
+
+const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+
+for(const k in attrs)n.setAttribute(k,attrs[k]);
+
+if(t!==undefined)n.textContent=t;
+
+svg.append(n);
+
+}
+
+for(let i=0;i<5;i++){
+
+const n=lo+(hi-lo)*i/4;
+
+node('line',{x1:42,x2:348,y1:y(n),y2:y(n),stroke:'#29384b'});
+
+node('text',{x:0,y:y(n)+4,fill:'#93a1b5','font-size':10},n.toFixed(2));
+
+}
+
+node('line',{x1:42,x2:348,y1:y(100),y2:y(100),stroke:'#93a1b5','stroke-dasharray':'5 4'});
+
+node('polyline',{
+
+points:a.map(d=>x(d[0])+','+y(d[1])).join(' '),
+
+fill:'none',
+
+stroke:v.at(-1)>=100?'#55dfaa':'#ff727d',
+
+'stroke-width':2.5
+
+});
+
+const fmt=t=>new Date(t).toLocaleString('sv-SE',{
+
+day:'numeric',month:'numeric',hour:'2-digit',minute:'2-digit'
+
+});
+
+node('text',{x:42,y:212,fill:'#93a1b5','font-size':10},fmt(a[0][0]));
+
+node('text',{x:348,y:212,fill:'#93a1b5','font-size':10,'text-anchor':'end'},fmt(a.at(-1)[0]));
+
+svg.onclick=e=>{
+
+const r=svg.getBoundingClientRect();
+
+const px=(e.clientX-r.left)*360/r.width;
+
+const d=a.reduce((u,w)=>Math.abs(x(u[0])-px)<Math.abs(x(w[0])-px)?u:w);
+
+$('point').textContent=fmt(d[0])+' · Index '+d[1].toFixed(3);
+
+};
+
+}
+
+function render(){
+
+const a=relative(selected);
+
+const v=change(selected);
+
+const abs=absolute(selected);
+
+$('performance').textContent=pct(v);
+
+$('performance').className=color(v);
+
+$('absolute').textContent='Faktisk prisutveckling: '+pct(abs);
+
+$('absolute').className=color(abs);
+
+$('ratio').textContent='Kvot: '+(prices[selected]&&prices.BTC?(prices[selected]/prices.BTC).toPrecision(8)+' BTC':'—');
+
+$('index').textContent='Index: '+(Number.isFinite(v)?(100+v).toFixed(3):'—');
+
+$('momentum').textContent='Momentum: —';
+
+if(a.length>=5){
+
+const f=a[0],l=a.at(-1),m=a[Math.floor(a.length/2)];
+
+const early=(m[1]-f[1])/(m[0]-f[0]);
+
+const late=(l[1]-m[1])/(l[0]-m[0]);
+
+$('momentum').textContent='Momentum: '+(late>early?'↑ Tilltagande relativ styrka':late<early?'↓ Avtagande relativ styrka':'Oförändrat');
+
+}
+
+draw(a);
+
+$('ranking').replaceChildren();
+
+coins.map(c=>[c,change(c)])
+
+.sort((a,b)=>(Number.isFinite(b[1])?b[1]:-Infinity)-(Number.isFinite(a[1])?a[1]:-Infinity))
+
+.forEach(([c,v])=>{
+
+const r=document.createElement('button');
+
+r.className='row';
+
+const name=document.createElement('span');
+
+name.textContent=c+'/BTC';
+
+const values=document.createElement('span');
+
+values.className='values';
+
+const rel=document.createElement('span');
+
+rel.textContent=pct(v);
+
+rel.className=color(v);
+
+const actual=document.createElement('span');
+
+const av=absolute(c);
+
+actual.textContent=pct(av);
+
+actual.className=color(av);
+
+values.append(rel,document.createElement('br'),actual);
+
+r.append(name,values);
+
+r.onclick=()=>{
+
+selected=c;
+
+select();
+
+render();
+
+};
+
+$('ranking').append(r);
+
+});
+
+renderPulse();
+
+}
+
+async function load(){
+
+const g=++generation;
+
+const p=period;
+
+const n={};
+
+await Promise.all(coins.map(async c=>{
+
+if(prices[c])try{n[c]=await candles(c,p)}catch(e){}
+
+}));
+
+if(g!==generation)return;
+
+history=n;
+
+loaded=Date.now();
+
+if(p==='1h'){
+
+pulseHistory=n;
+
+pulseLoaded=Date.now();
+
+}
+
+render();
+
+}
+
+async function loadPulse(){
+
+const n={};
+
+await Promise.all(coins.map(async c=>{
+
+if(prices[c])try{n[c]=await candles(c,'1h')}catch(e){}
+
+}));
+
+pulseHistory=n;
+
+pulseLoaded=Date.now();
+
+renderPulse();
+
+}
+
+async function refresh(){
+
+if(busy)return;
+
+busy=true;
+
+try{
+
+const a=await request('tickers?category=spot');
+
+const n={};
+
+a.forEach(d=>{
+
+if(d.symbol.endsWith('USDT')&&+d.lastPrice>0)n[d.symbol.slice(0,-4)]=+d.lastPrice;
+
+});
+
+if(!n.BTC)throw Error('BTC saknas');
+
+prices=n;
+
+last=Date.now();
+
+$('status').textContent='● Ansluten · '+new Date(last).toLocaleTimeString('sv-SE');
+
+$('status').className='green';
+
+if(Date.now()-loaded>60000)await load();
+
+if(Date.now()-pulseLoaded>60000)await loadPulse();
+
+render();
+
+}catch(e){
+
+$('status').textContent='● Anslutningsfel · '+(last?'Senaste kurs '+new Date(last).toLocaleTimeString('sv-SE'):'Inga kurser hämtade');
+
+$('status').className='red';
+
+$('risk').textContent='⚠ DATA EJ AKTUELL';
+
+$('risk').className='orange';
+
+$('riskText').textContent='Anslutningen har brutits. Riskbedömningen kan inte uppdateras.';
+
+}finally{
+
+busy=false;
+
+}
+
+}
+
+Object.keys(periods).forEach(p=>{
+
+const b=document.createElement('button');
+
+b.textContent=p;
+
+b.className=p===period?'active':'';
+
+b.onclick=()=>{
+
+period=p;
+
+history={};
+
+$('periods').querySelectorAll('button').forEach(x=>x.className=x===b?'active':'');
+
+render();
+
+load();
+
+};
+
+$('periods').append(b);
+
+});
+
+$('coin').onchange=()=>{
+
+selected=$('coin').value;
+
+render();
+
+};
+
+$('find').onclick=()=>{
+
+const q=$('search').value.trim().toUpperCase();
+
+$('results').replaceChildren();
+
+if(!q)return;
+
+const a=Object.keys(prices).filter(c=>c.includes(q)).sort().slice(0,20);
+
+if(!a.length)$('results').textContent='Inga tillgängliga handelspar.';
+
+a.forEach(c=>{
+
+const b=document.createElement('button');
+
+b.textContent='+ '+c;
+
+b.onclick=async()=>{
+
+if(!coins.includes(c))coins.push(c);
+
+try{
+
+localStorage.setItem('altbaseCoins',JSON.stringify(coins));
+
+}catch(e){}
+
+selected=c;
+
+select();
+
+$('results').replaceChildren();
+
+await load();
+
+if(period!=='1h')await loadPulse();
+
+};
+
+$('results').append(b);
+
+});
+
+};
+
+select();
+
+refresh();
+
+setInterval(refresh,5000);
+
+</script>
+
+</body>
+
+</html>
